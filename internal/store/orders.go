@@ -1,7 +1,11 @@
 package store
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -26,19 +30,21 @@ var Statuses = []string{StatusPlaced, StatusAccepted, StatusPreparing, StatusRea
 // Allowed status changes for each party to an order, as from -> to.
 // ready -> out_for_delivery is absent because it happens through ClaimOrder.
 var (
-	customerMoves   = map[string][]string{StatusPlaced: {StatusCancelled}}
+	customerMoves = map[string][]string{
+		StatusPlaced:   {StatusCancelled},
+		StatusAccepted: {StatusCancelled},
+	}
 	restaurantMoves = map[string][]string{
 		StatusPlaced:    {StatusAccepted, StatusRejected},
-		StatusAccepted:  {StatusPreparing},
+		StatusAccepted:  {StatusPreparing, StatusCancelled},
 		StatusPreparing: {StatusReady},
 	}
 	driverMoves = map[string][]string{StatusOutForDelivery: {StatusDelivered}}
 	adminMoves  = map[string][]string{
 		StatusPlaced:         {StatusAccepted, StatusRejected, StatusCancelled},
 		StatusAccepted:       {StatusPreparing, StatusCancelled},
-		StatusPreparing:      {StatusReady, StatusCancelled},
-		StatusReady:          {StatusCancelled},
-		StatusOutForDelivery: {StatusDelivered, StatusCancelled},
+		StatusPreparing:      {StatusReady},
+		StatusOutForDelivery: {StatusDelivered},
 	}
 )
 
@@ -56,6 +62,7 @@ type Order struct {
 	Notes            string    `json:"notes"`
 	SubtotalCents    int64     `json:"subtotal_cents"`
 	DeliveryFeeCents int64     `json:"delivery_fee_cents"`
+	TaxCents         int64     `json:"tax_cents"`
 	TotalCents       int64     `json:"total_cents"`
 	CreatedAt        time.Time `json:"created_at"`
 	UpdatedAt        time.Time `json:"updated_at"`
@@ -81,7 +88,7 @@ type OrderDetail struct {
 
 const orderSelect = `SELECT o.id, o.customer_id, o.restaurant_id, r.name AS restaurant_name,
 	r.address AS pickup_address, r.owner_id, o.driver_id, o.status, o.delivery_address, o.phone, o.notes,
-	o.subtotal_cents, o.delivery_fee_cents, o.total_cents, o.created_at, o.updated_at
+	o.subtotal_cents, o.delivery_fee_cents, o.tax_cents, o.total_cents, o.created_at, o.updated_at
 	FROM orders o JOIN restaurants r ON r.id = o.restaurant_id `
 
 type CheckoutInput struct {
@@ -91,14 +98,49 @@ type CheckoutInput struct {
 	// ExpectedTotalCents, when sent, must match the total. It protects the
 	// customer from a price that changed after they last saw the cart.
 	ExpectedTotalCents *int64 `json:"expected_total_cents"`
+	// IdempotencyKey, when set, makes a repeat of the request return the first order.
+	IdempotencyKey string `json:"-"`
 }
 
-// Checkout turns the user's cart into an order and empties the cart.
-func (s *Store) Checkout(ctx context.Context, u User, in CheckoutInput) (OrderDetail, error) {
+var ErrKeyReused = errors.New("that Idempotency-Key was already used for a different request")
+
+// existingOrder finds the order already placed with this key, or returns 0.
+func existingOrder(ctx context.Context, tx pgx.Tx, customerID int64, key string, hash []byte) (int64, error) {
 	var id int64
-	err := s.tx(ctx, func(tx pgx.Tx) error {
+	var oldHash []byte
+	err := tx.QueryRow(ctx, `SELECT id, request_hash FROM orders WHERE customer_id = $1 AND idempotency_key = $2`,
+		customerID, key).Scan(&id, &oldHash)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, nil
+	}
+	if err == nil && !bytes.Equal(oldHash, hash) {
+		err = ErrKeyReused
+	}
+	return id, err
+}
+
+// Checkout turns the user's cart into an order and empties the cart. It reports
+// false if the idempotency key matched an order that was already placed.
+func (s *Store) Checkout(ctx context.Context, u User, in CheckoutInput) (OrderDetail, bool, error) {
+	body, err := json.Marshal(in)
+	if err != nil {
+		return OrderDetail{}, false, err
+	}
+	hash := sha256.Sum256(body)
+	var id int64
+	created := false
+	err = s.tx(ctx, func(tx pgx.Tx) error {
 		if err := lockCart(ctx, tx, u.ID); err != nil {
 			return err
+		}
+		// The lock above means a simultaneous retry waits here until the first
+		// request commits. This comes before the cart, opening and stock checks
+		// because those may no longer pass once the order exists.
+		if in.IdempotencyKey != "" {
+			var err error
+			if id, err = existingOrder(ctx, tx, u.ID, in.IdempotencyKey, hash[:]); err != nil || id != 0 {
+				return err
+			}
 		}
 		c, r, err := loadCart(ctx, tx, u.ID)
 		if err != nil {
@@ -122,8 +164,10 @@ func (s *Store) Checkout(ctx context.Context, u User, in CheckoutInput) (OrderDe
 			return ConflictError(fmt.Sprintf("the total is now %d cents; check your cart and try again", c.TotalCents))
 		}
 		err = tx.QueryRow(ctx, `INSERT INTO orders (customer_id, restaurant_id, delivery_address, phone, notes,
-			subtotal_cents, delivery_fee_cents, total_cents) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
-			u.ID, r.ID, in.DeliveryAddress, in.Phone, in.Notes, c.SubtotalCents, c.DeliveryFeeCents, c.TotalCents).Scan(&id)
+			subtotal_cents, delivery_fee_cents, tax_cents, total_cents, idempotency_key, request_hash)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NULLIF($10, ''), $11) RETURNING id`,
+			u.ID, r.ID, in.DeliveryAddress, in.Phone, in.Notes, c.SubtotalCents, c.DeliveryFeeCents, c.TaxCents, c.TotalCents,
+			in.IdempotencyKey, hash[:]).Scan(&id)
 		if err != nil {
 			return err
 		}
@@ -136,12 +180,14 @@ func (s *Store) Checkout(ctx context.Context, u User, in CheckoutInput) (OrderDe
 		if _, err = tx.Exec(ctx, `DELETE FROM cart_items WHERE user_id = $1`, u.ID); err != nil {
 			return err
 		}
+		created = true
 		return addEvent(ctx, tx, id, StatusPlaced, u.ID)
 	})
 	if err != nil {
-		return OrderDetail{}, err
+		return OrderDetail{}, false, err
 	}
-	return s.Order(ctx, u, id)
+	o, err := s.Order(ctx, u, id)
+	return o, created, err
 }
 
 func addEvent(ctx context.Context, tx pgx.Tx, orderID int64, status string, actorID int64) error {

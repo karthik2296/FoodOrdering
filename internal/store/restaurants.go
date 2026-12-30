@@ -15,6 +15,7 @@ type Restaurant struct {
 	Address          string    `json:"address"`
 	DeliveryFeeCents int64     `json:"delivery_fee_cents"`
 	MinOrderCents    int64     `json:"min_order_cents"`
+	TaxRateBPS       int       `json:"tax_rate_bps"` // basis points: 825 is 8.25%
 	IsOpen           bool      `json:"is_open"`
 	CreatedAt        time.Time `json:"created_at"`
 }
@@ -26,6 +27,7 @@ type RestaurantInput struct {
 	Address          *string `json:"address"`
 	DeliveryFeeCents *int64  `json:"delivery_fee_cents"`
 	MinOrderCents    *int64  `json:"min_order_cents"`
+	TaxRateBPS       *int    `json:"tax_rate_bps"`
 	IsOpen           *bool   `json:"is_open"`
 }
 
@@ -48,7 +50,7 @@ type MenuItemInput struct {
 }
 
 const (
-	restaurantCols = `id, owner_id, name, cuisine, address, delivery_fee_cents, min_order_cents, is_open, created_at`
+	restaurantCols = `id, owner_id, name, cuisine, address, delivery_fee_cents, min_order_cents, tax_rate_bps, is_open, created_at`
 	menuCols       = `id, restaurant_id, name, description, category, price_cents, is_available`
 )
 
@@ -74,10 +76,10 @@ func (s *Store) Restaurant(ctx context.Context, id int64) (Restaurant, error) {
 
 func (s *Store) CreateRestaurant(ctx context.Context, ownerID int64, in RestaurantInput) (Restaurant, error) {
 	return one[Restaurant](ctx, s.db, `INSERT INTO restaurants
-		(owner_id, name, cuisine, address, delivery_fee_cents, min_order_cents, is_open)
-		VALUES ($1, $2, $3, $4, COALESCE($5, 0), COALESCE($6, 0), COALESCE($7, false))
+		(owner_id, name, cuisine, address, delivery_fee_cents, min_order_cents, tax_rate_bps, is_open)
+		VALUES ($1, $2, $3, $4, COALESCE($5, 0), COALESCE($6, 0), COALESCE($7, 0), COALESCE($8, false))
 		RETURNING `+restaurantCols,
-		ownerID, in.Name, in.Cuisine, in.Address, in.DeliveryFeeCents, in.MinOrderCents, in.IsOpen)
+		ownerID, in.Name, in.Cuisine, in.Address, in.DeliveryFeeCents, in.MinOrderCents, in.TaxRateBPS, in.IsOpen)
 }
 
 // canManage reports ErrForbidden unless u owns the restaurant or is an admin.
@@ -99,9 +101,9 @@ func (s *Store) UpdateRestaurant(ctx context.Context, u User, id int64, in Resta
 	return one[Restaurant](ctx, s.db, `UPDATE restaurants SET
 		name = COALESCE($2, name), cuisine = COALESCE($3, cuisine), address = COALESCE($4, address),
 		delivery_fee_cents = COALESCE($5, delivery_fee_cents), min_order_cents = COALESCE($6, min_order_cents),
-		is_open = COALESCE($7, is_open)
+		tax_rate_bps = COALESCE($7, tax_rate_bps), is_open = COALESCE($8, is_open)
 		WHERE id = $1 RETURNING `+restaurantCols,
-		id, in.Name, in.Cuisine, in.Address, in.DeliveryFeeCents, in.MinOrderCents, in.IsOpen)
+		id, in.Name, in.Cuisine, in.Address, in.DeliveryFeeCents, in.MinOrderCents, in.TaxRateBPS, in.IsOpen)
 }
 
 func (s *Store) Menu(ctx context.Context, restaurantID int64) ([]MenuItem, error) {

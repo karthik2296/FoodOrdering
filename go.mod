@@ -3,7 +3,6 @@ module github.com/karthik2296/FoodOrdering
 go 1.27.5
 
 require (
-	github.com/golang-jwt/jwt/v5 v5.4.0
 	github.com/jackc/pgx/v5 v5.14.1
 	golang.org/x/crypto v0.62.0
 )

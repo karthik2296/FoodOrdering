@@ -19,6 +19,7 @@ type Cart struct {
 	Items            []CartItem `json:"items"`
 	SubtotalCents    int64      `json:"subtotal_cents"`
 	DeliveryFeeCents int64      `json:"delivery_fee_cents"`
+	TaxCents         int64      `json:"tax_cents"`
 	TotalCents       int64      `json:"total_cents"`
 }
 
@@ -59,8 +60,14 @@ func loadCart(ctx context.Context, tx pgx.Tx, userID int64) (Cart, Restaurant, e
 	for _, it := range items {
 		c.SubtotalCents += it.PriceCents * int64(it.Quantity)
 	}
-	c.TotalCents = c.SubtotalCents + c.DeliveryFeeCents
+	c.TaxCents = tax(c.SubtotalCents, r.TaxRateBPS)
+	c.TotalCents = c.SubtotalCents + c.DeliveryFeeCents + c.TaxCents
 	return c, r, nil
+}
+
+// tax applies to the food, not the delivery fee, and rounds half a cent up.
+func tax(subtotalCents int64, rateBPS int) int64 {
+	return (subtotalCents*int64(rateBPS) + 5000) / 10000
 }
 
 // SetCartItem sets the quantity of one dish. Repeating the call has no extra effect.
