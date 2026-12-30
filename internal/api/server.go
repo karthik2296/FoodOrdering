@@ -56,6 +56,12 @@ func New(s *store.Store, log *slog.Logger) http.Handler {
 	mux.HandleFunc("GET /v1/deliveries/available", srv.auth(srv.availableDeliveries, store.RoleDriver, store.RoleAdmin))
 	mux.HandleFunc("POST /v1/deliveries/{id}/claim", srv.auth(srv.claimDelivery, store.RoleDriver))
 
+	mux.HandleFunc("GET /v1/faqs", srv.wrap(srv.listFAQs))
+	mux.HandleFunc("POST /v1/faqs/ask", srv.wrap(srv.askFAQ))
+	mux.HandleFunc("POST /v1/faqs", srv.auth(srv.createFAQ, store.RoleAdmin))
+	mux.HandleFunc("PATCH /v1/faqs/{id}", srv.auth(srv.updateFAQ, store.RoleAdmin))
+	mux.HandleFunc("DELETE /v1/faqs/{id}", srv.auth(srv.deleteFAQ, store.RoleAdmin))
+
 	mux.HandleFunc("GET /v1/admin/users", srv.auth(srv.listUsers, store.RoleAdmin))
 	mux.HandleFunc("PATCH /v1/admin/users/{id}", srv.auth(srv.setUserRole, store.RoleAdmin))
 

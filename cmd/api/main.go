@@ -1,7 +1,7 @@
 // Command api runs the food ordering HTTP API.
 //
 //	api                                             serve
-//	api seed                                        add sample restaurants
+//	api seed                                        add sample restaurants and FAQs
 //	api create-user -role owner -email E -name N    add staff; password from USER_PASSWORD
 package main
 

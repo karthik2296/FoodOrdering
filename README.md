@@ -29,7 +29,7 @@ go run ./cmd/api
 Two more commands use the same `DATABASE_URL`:
 
 ```sh
-go run ./cmd/api seed   # adds two sample restaurants, once
+go run ./cmd/api seed   # adds two sample restaurants and starter FAQs, once
 USER_PASSWORD=password1 go run ./cmd/api create-user -role owner -email owner@example.com -name Owner
 ```
 
@@ -82,6 +82,10 @@ Send the token as `Authorization: Bearer <token>`. Tokens last 24 hours. Errors 
 | `PATCH /v1/orders/{id}/status` | people on the order, admin | `status`, following the rules below |
 | `GET /v1/deliveries/available` | driver, admin | Orders waiting for a driver |
 | `POST /v1/deliveries/{order id}/claim` | driver | Take an order |
+| `GET /v1/faqs` | anyone | Saved questions and answers |
+| `POST /v1/faqs/ask` | anyone | Send a `question` in the customer's own words, get the closest saved answer |
+| `POST /v1/faqs` | admin | `question`, `answer`, `keywords` |
+| `PATCH`, `DELETE /v1/faqs/{id}` | admin | Edit or remove an FAQ |
 | `GET /v1/admin/users` | admin | All accounts |
 | `PATCH /v1/admin/users/{id}` | admin | Set `role`. For example, to make someone a driver or owner |
 
@@ -103,6 +107,18 @@ placed -> accepted -> preparing -> ready -> out_for_delivery -> delivered
 - An order keeps the dish names and prices from the moment it was placed.
 - Send a new `Idempotency-Key` for each checkout and reuse it when retrying. A retry returns the first order with status 200, even if the cart is empty or a dish has sold out since. The same key with a different body gets 422.
 - Send `expected_total_cents` at checkout to be refused, not charged more, if a price changed.
+
+## Customer questions
+
+```sh
+curl $API/faqs/ask -d '{"question":"my food is late, where is it?"}'
+```
+
+The reply has an `answer`, which is one saved FAQ, and up to 4 `suggestions`, which are FAQs that share words with the question. `answer` is `null` when nothing fits well enough, so show the suggestions or a way to reach a person.
+
+Matching is by words, not meaning, and in English: "cancelling" matches "cancel", but "scrap my order" does not. Put other words customers use in `keywords`. Replies are always saved text; no AI is involved, and they don't look up the customer's own orders.
+
+`api seed` adds starter FAQs about how this API works if there are none.
 
 ## Not included yet
 
