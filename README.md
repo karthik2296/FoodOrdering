@@ -9,7 +9,7 @@ With Docker:
 ```sh
 cp .env.example .env   # then set ADMIN_EMAIL and ADMIN_PASSWORD
 docker compose up --build
-curl localhost:8080/healthz
+curl localhost:8080/health
 ```
 
 Without Docker, you need Go 1.27 and a PostgreSQL database. Tables are created at startup.
@@ -24,6 +24,7 @@ go run ./cmd/api
 | --- | --- |
 | `DATABASE_URL` | PostgreSQL connection string. Required. |
 | `ADMIN_EMAIL`, `ADMIN_PASSWORD` | Creates the first admin if that email is not registered. Optional. |
+| `AGENT_API_KEY` | Turns on the endpoints for an AI agent. At least 32 characters. Optional. |
 | `PORT` | Defaults to `8080`. |
 
 Two more commands use the same `DATABASE_URL`:
@@ -34,6 +35,8 @@ USER_PASSWORD=password1 go run ./cmd/api create-user -role owner -email owner@ex
 ```
 
 `create-user` also makes `driver` and `admin` accounts. With Docker, use `docker compose run --rm api seed`, or `docker compose run --rm -e USER_PASSWORD=... api create-user ...`.
+
+To run it on Google Cloud and connect an agent built in CX Agent Studio, follow [deploy/README.md](deploy/README.md).
 
 ## Try it
 
@@ -86,6 +89,10 @@ Send the token as `Authorization: Bearer <token>`. Tokens last 24 hours. Errors 
 | `POST /v1/faqs/ask` | anyone | Send a `question` in the customer's own words, get the closest saved answer |
 | `POST /v1/faqs` | admin | `question`, `answer`, `keywords` |
 | `PATCH`, `DELETE /v1/faqs/{id}` | admin | Edit or remove an FAQ |
+| `GET /v1/agent/openapi.json` | anyone | Describes the agent's tools, for agent builders |
+| `POST /v1/agent/quotes` | agent key | `restaurant_id`, `items` (`menu_item_id`, `quantity`). Prices them, places nothing |
+| `POST /v1/agent/orders` | agent key | `quote_id`, `customer_name`, `phone`, `delivery_address`, `notes` |
+| `POST /v1/agent/orders/lookup` | agent key | `order_id`, `phone`. The phone must match the order |
 | `GET /v1/admin/users` | admin | All accounts |
 | `PATCH /v1/admin/users/{id}` | admin | Set `role`. For example, to make someone a driver or owner |
 
@@ -120,9 +127,19 @@ Matching is by words, not meaning, and in English: "cancelling" matches "cancel"
 
 `api seed` adds starter FAQs about how this API works if there are none.
 
+## Orders from an AI agent
+
+An agent sends `AGENT_API_KEY` in the `X-API-Key` header. The key opens only the `/v1/agent` endpoints, so an agent that is tricked cannot read other customers' orders or act as an admin.
+
+The customer needs no account. The agent gets a quote, reads the total back, and places that quote. A quote lasts an hour, is refused if prices changed, and never becomes more than one order, so retrying is safe. These orders belong to a built-in "Ordering agent" account and carry the customer's name and phone.
+
+## Login limits
+
+Within 15 minutes, 10 login attempts are allowed per email and IP address, 50 logins and sign-ups per IP address, and 100 logins per email. After that the reply is 429. Behind Cloud Run the caller's address is the last `X-Forwarded-For` entry; anywhere else the header is ignored.
+
 ## Not included yet
 
-Online payment (orders are pay on delivery), password reset and email verification, live push updates, reviews, images, and rate limiting. Put a rate limit in front of the login endpoint before making this public.
+Online payment (orders are pay on delivery), password reset and email verification, live push updates, reviews and images. Only login and sign-up are rate limited.
 
 ## Test
 

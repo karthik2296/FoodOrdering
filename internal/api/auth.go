@@ -81,6 +81,9 @@ func (s *Server) register(r *http.Request) (int, any, error) {
 	if err = text("name", &in.Name, 1, 100); err != nil {
 		return 0, nil, err
 	}
+	if err = s.limit(r, limitKey("ip", s.clientIP(r)), maxPerIP); err != nil {
+		return 0, nil, err
+	}
 	hash, err := HashPassword(in.Password)
 	if err != nil {
 		return 0, nil, err
@@ -106,6 +109,18 @@ func (s *Server) login(r *http.Request) (int, any, error) {
 	if err != nil {
 		return 0, nil, wrong
 	}
+	// Counting before the password check stops a burst from slipping past the limit.
+	ip := s.clientIP(r)
+	pair := limitKey("ip+email", ip, email)
+	if err = s.limit(r, pair, maxPerIPAndEmail); err != nil {
+		return 0, nil, err
+	}
+	if err = s.limit(r, limitKey("ip", ip), maxPerIP); err != nil {
+		return 0, nil, err
+	}
+	if err = s.limit(r, limitKey("email", email), maxPerEmail); err != nil {
+		return 0, nil, err
+	}
 	u, err := s.store.UserByEmail(r.Context(), email)
 	if errors.Is(err, store.ErrNotFound) {
 		checkPassword(dummyHash, in.Password)
@@ -116,6 +131,9 @@ func (s *Server) login(r *http.Request) (int, any, error) {
 	}
 	if !checkPassword(u.PasswordHash, in.Password) {
 		return 0, nil, wrong
+	}
+	if err = s.store.ClearAttempts(r.Context(), pair); err != nil {
+		return 0, nil, err
 	}
 	res, err := s.issueToken(r, u)
 	return http.StatusOK, res, err

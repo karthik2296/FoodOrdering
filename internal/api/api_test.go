@@ -82,7 +82,7 @@ func start(t *testing.T, url, schema string) *app {
 		t.Fatal(err)
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	return &app{t, api.New(st, log), st, db}
+	return &app{t, api.New(st, log, api.Options{AgentKey: agentKey, BehindProxy: true}), st, db}
 }
 
 func (a *app) exec(sql string, args ...any) {
@@ -105,7 +105,9 @@ func (a *app) sendKey(key, token, method, path string, body any) (int, []byte) {
 		_ = json.NewEncoder(&buf).Encode(body)
 	}
 	r := httptest.NewRequest(method, path, &buf)
-	if token != "" {
+	if token == agentKey {
+		r.Header.Set("X-API-Key", token)
+	} else if token != "" {
 		r.Header.Set("Authorization", "Bearer "+token)
 	}
 	if key != "" {
