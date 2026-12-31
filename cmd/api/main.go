@@ -1,15 +1,21 @@
 // Command api runs the food ordering HTTP API.
+//
+//	api                                             serve
+//	api seed                                        add sample restaurants
+//	api create-user -role owner -email E -name N    add staff; password from USER_PASSWORD
 package main
 
 import (
 	"cmp"
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"syscall"
 	"time"
 
@@ -31,12 +37,9 @@ func run(log *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	databaseURL, secret := os.Getenv("DATABASE_URL"), os.Getenv("JWT_SECRET")
+	databaseURL := os.Getenv("DATABASE_URL")
 	if databaseURL == "" {
 		return errors.New("DATABASE_URL is required")
-	}
-	if len(secret) < 32 {
-		return errors.New("JWT_SECRET is required and must be at least 32 characters")
 	}
 
 	db, err := pgxpool.New(ctx, databaseURL)
@@ -48,6 +51,16 @@ func run(log *slog.Logger) error {
 	if err := st.Migrate(ctx); err != nil {
 		return fmt.Errorf("migrate database: %w", err)
 	}
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "seed":
+			return st.Seed(ctx)
+		case "create-user":
+			return createUser(ctx, st, os.Args[2:])
+		default:
+			return fmt.Errorf("unknown command %q; use seed or create-user", os.Args[1])
+		}
+	}
 	if email := os.Getenv("ADMIN_EMAIL"); email != "" {
 		if err := ensureAdmin(ctx, st, email, os.Getenv("ADMIN_PASSWORD")); err != nil {
 			return fmt.Errorf("create admin: %w", err)
@@ -56,7 +69,7 @@ func run(log *slog.Logger) error {
 
 	srv := &http.Server{
 		Addr:              ":" + cmp.Or(os.Getenv("PORT"), "8080"),
-		Handler:           api.New(st, secret, log),
+		Handler:           api.New(st, log),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      15 * time.Second,
@@ -75,6 +88,32 @@ func run(log *slog.Logger) error {
 		defer cancel()
 		return srv.Shutdown(shutdown)
 	}
+}
+
+func createUser(ctx context.Context, st *store.Store, args []string) error {
+	fs := flag.NewFlagSet("create-user", flag.ContinueOnError)
+	role := fs.String("role", "", "owner, driver or admin")
+	rawEmail := fs.String("email", "", "email address")
+	name := fs.String("name", "", "display name")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if !slices.Contains([]string{store.RoleOwner, store.RoleDriver, store.RoleAdmin}, *role) {
+		return errors.New("-role must be owner, driver or admin")
+	}
+	if *name == "" {
+		return errors.New("-name is required")
+	}
+	email, err := api.NormalizeEmail(*rawEmail)
+	if err != nil {
+		return err
+	}
+	hash, err := api.HashPassword(os.Getenv("USER_PASSWORD"))
+	if err != nil {
+		return fmt.Errorf("USER_PASSWORD: %w", err)
+	}
+	_, err = st.CreateUser(ctx, email, *name, hash, *role)
+	return err
 }
 
 func ensureAdmin(ctx context.Context, st *store.Store, email, password string) error {

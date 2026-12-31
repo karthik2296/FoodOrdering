@@ -1,63 +1,58 @@
 package api
 
 import (
+	"crypto/rand"
+	"crypto/sha256"
 	"errors"
 	"net/http"
 	"net/mail"
-	"strconv"
 	"strings"
 	"time"
-
-	"github.com/golang-jwt/jwt/v5"
-	"golang.org/x/crypto/bcrypt"
 
 	"github.com/karthik2296/FoodOrdering/internal/store"
 )
 
 const tokenLifetime = 24 * time.Hour
 
-var errUnauthorized = httpError{http.StatusUnauthorized, "sign in with a valid token"}
-
-// dummyHash is compared when an email is unknown, so that login takes the same
-// time either way and does not reveal which emails have accounts.
-var dummyHash, _ = bcrypt.GenerateFromPassword([]byte("unused"), bcrypt.DefaultCost)
+var errUnauthorized = httpError{http.StatusUnauthorized, "unauthorized", "sign in with a valid token"}
 
 type tokenResponse struct {
 	Token string     `json:"token"`
 	User  store.User `json:"user"`
 }
 
-func (s *Server) issueToken(u store.User) (tokenResponse, error) {
-	now := time.Now()
-	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.RegisteredClaims{
-		Subject:   strconv.FormatInt(u.ID, 10),
-		IssuedAt:  jwt.NewNumericDate(now),
-		ExpiresAt: jwt.NewNumericDate(now.Add(tokenLifetime)),
-	}).SignedString(s.secret)
+func (s *Server) issueToken(r *http.Request, u store.User) (tokenResponse, error) {
+	token := rand.Text() + rand.Text()
+	hash := sha256.Sum256([]byte(token))
+	err := s.store.CreateSession(r.Context(), u.ID, hash[:], time.Now().Add(tokenLifetime))
 	return tokenResponse{token, u}, err
+}
+
+// tokenHash returns the stored form of the request's token, or nil without one.
+func tokenHash(r *http.Request) []byte {
+	raw, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok {
+		return nil
+	}
+	hash := sha256.Sum256([]byte(raw))
+	return hash[:]
 }
 
 // authenticate loads the user on every request, so role changes apply at once.
 func (s *Server) authenticate(r *http.Request) (store.User, error) {
-	raw, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if !ok {
+	hash := tokenHash(r)
+	if hash == nil {
 		return store.User{}, errUnauthorized
 	}
-	var claims jwt.RegisteredClaims
-	_, err := jwt.ParseWithClaims(raw, &claims, func(*jwt.Token) (any, error) { return s.secret, nil },
-		jwt.WithValidMethods([]string{"HS256"}), jwt.WithExpirationRequired())
-	if err != nil {
-		return store.User{}, errUnauthorized
-	}
-	id, err := strconv.ParseInt(claims.Subject, 10, 64)
-	if err != nil {
-		return store.User{}, errUnauthorized
-	}
-	u, err := s.store.UserByID(r.Context(), id)
+	u, err := s.store.UserBySession(r.Context(), hash)
 	if errors.Is(err, store.ErrNotFound) {
 		err = errUnauthorized
 	}
 	return u, err
+}
+
+func (s *Server) logout(r *http.Request, _ store.User) (int, any, error) {
+	return http.StatusNoContent, nil, s.store.DeleteSession(r.Context(), tokenHash(r))
 }
 
 // NormalizeEmail validates an email address and lower-cases it.
@@ -70,20 +65,12 @@ func NormalizeEmail(raw string) (string, error) {
 	return email, nil
 }
 
-func HashPassword(password string) (string, error) {
-	if len(password) < 8 || len(password) > 72 { // 72 bytes is bcrypt's limit
-		return "", badRequest("password must be 8 to 72 bytes")
-	}
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
-	return string(hash), err
-}
-
+// register creates customers only. Admins, or the create-user command, grant other roles.
 func (s *Server) register(r *http.Request) (int, any, error) {
 	in, err := decode[struct {
 		Email    string `json:"email"`
 		Name     string `json:"name"`
 		Password string `json:"password"`
-		Role     string `json:"role"`
 	}](r)
 	if err != nil {
 		return 0, nil, err
@@ -94,23 +81,15 @@ func (s *Server) register(r *http.Request) (int, any, error) {
 	if err = text("name", &in.Name, 1, 100); err != nil {
 		return 0, nil, err
 	}
-	// Drivers see customer addresses, so an admin has to grant that role.
-	switch in.Role {
-	case "":
-		in.Role = store.RoleCustomer
-	case store.RoleCustomer, store.RoleOwner:
-	default:
-		return 0, nil, badRequest("role must be customer or owner")
-	}
 	hash, err := HashPassword(in.Password)
 	if err != nil {
 		return 0, nil, err
 	}
-	u, err := s.store.CreateUser(r.Context(), in.Email, in.Name, hash, in.Role)
+	u, err := s.store.CreateUser(r.Context(), in.Email, in.Name, hash, store.RoleCustomer)
 	if err != nil {
 		return 0, nil, err
 	}
-	res, err := s.issueToken(u)
+	res, err := s.issueToken(r, u)
 	return http.StatusCreated, res, err
 }
 
@@ -122,23 +101,23 @@ func (s *Server) login(r *http.Request) (int, any, error) {
 	if err != nil {
 		return 0, nil, err
 	}
-	wrong := httpError{http.StatusUnauthorized, "wrong email or password"}
+	wrong := httpError{http.StatusUnauthorized, "unauthorized", "wrong email or password"}
 	email, err := NormalizeEmail(in.Email)
 	if err != nil {
 		return 0, nil, wrong
 	}
 	u, err := s.store.UserByEmail(r.Context(), email)
 	if errors.Is(err, store.ErrNotFound) {
-		_ = bcrypt.CompareHashAndPassword(dummyHash, []byte(in.Password))
+		checkPassword(dummyHash, in.Password)
 		return 0, nil, wrong
 	}
 	if err != nil {
 		return 0, nil, err
 	}
-	if bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(in.Password)) != nil {
+	if !checkPassword(u.PasswordHash, in.Password) {
 		return 0, nil, wrong
 	}
-	res, err := s.issueToken(u)
+	res, err := s.issueToken(r, u)
 	return http.StatusOK, res, err
 }
 

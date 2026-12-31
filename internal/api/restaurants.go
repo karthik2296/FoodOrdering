@@ -61,6 +61,13 @@ func firstError(errs ...error) error {
 	return nil
 }
 
+func taxRate(bps *int) error {
+	if bps != nil && (*bps < 0 || *bps > 10_000) {
+		return badRequest("tax_rate_bps must be from 0 to 10000, where 825 means 8.25%%")
+	}
+	return nil
+}
+
 func decodeRestaurant(r *http.Request, create bool) (store.RestaurantInput, error) {
 	in, err := decode[store.RestaurantInput](r)
 	if err != nil {
@@ -70,6 +77,7 @@ func decodeRestaurant(r *http.Request, create bool) (store.RestaurantInput, erro
 		optional("name", in.Name, create, 1, 100),
 		optional("cuisine", in.Cuisine, create, 1, 100),
 		optional("address", in.Address, create, 1, 300),
+		taxRate(in.TaxRateBPS),
 		cents("delivery_fee_cents", in.DeliveryFeeCents),
 		cents("min_order_cents", in.MinOrderCents),
 	)

@@ -16,6 +16,9 @@ import (
 //go:embed migrations/*.sql
 var migrations embed.FS
 
+//go:embed seed.sql
+var seedSQL string
+
 var (
 	ErrNotFound  = errors.New("not found")
 	ErrForbidden = errors.New("you do not have permission to do that")
@@ -65,6 +68,12 @@ func (s *Store) Migrate(ctx context.Context) error {
 		}
 		return nil
 	})
+}
+
+// Seed adds sample restaurants. Running it again adds nothing.
+func (s *Store) Seed(ctx context.Context) error {
+	_, err := s.db.Exec(ctx, seedSQL)
+	return err
 }
 
 func (s *Store) tx(ctx context.Context, fn func(pgx.Tx) error) error {

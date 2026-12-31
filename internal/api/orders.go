@@ -57,7 +57,14 @@ func (s *Server) checkout(r *http.Request, u store.User) (int, any, error) {
 	); err != nil {
 		return 0, nil, err
 	}
-	o, err := s.store.Checkout(r.Context(), u, in)
+	in.IdempotencyKey = r.Header.Get("Idempotency-Key")
+	if err = text("Idempotency-Key", &in.IdempotencyKey, 0, 200); err != nil {
+		return 0, nil, err
+	}
+	o, created, err := s.store.Checkout(r.Context(), u, in)
+	if !created {
+		return http.StatusOK, o, err // a retry of an order already placed
+	}
 	return http.StatusCreated, o, err
 }
 

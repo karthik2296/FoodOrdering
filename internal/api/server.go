@@ -13,24 +13,25 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/karthik2296/FoodOrdering/internal/store"
 )
 
 type Server struct {
-	store  *store.Store
-	secret []byte
-	log    *slog.Logger
+	store *store.Store
+	log   *slog.Logger
 }
 
-func New(s *store.Store, jwtSecret string, log *slog.Logger) http.Handler {
-	srv := &Server{store: s, secret: []byte(jwtSecret), log: log}
+func New(s *store.Store, log *slog.Logger) http.Handler {
+	srv := &Server{store: s, log: log}
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /healthz", srv.wrap(srv.health))
 
 	mux.HandleFunc("POST /v1/auth/register", srv.wrap(srv.register))
 	mux.HandleFunc("POST /v1/auth/login", srv.wrap(srv.login))
+	mux.HandleFunc("POST /v1/auth/logout", srv.auth(srv.logout))
 	mux.HandleFunc("GET /v1/me", srv.auth(srv.me))
 
 	mux.HandleFunc("GET /v1/restaurants", srv.wrap(srv.listRestaurants))
@@ -42,15 +43,15 @@ func New(s *store.Store, jwtSecret string, log *slog.Logger) http.Handler {
 	mux.HandleFunc("PATCH /v1/menu-items/{id}", srv.auth(srv.updateMenuItem))
 	mux.HandleFunc("DELETE /v1/menu-items/{id}", srv.auth(srv.deleteMenuItem))
 
-	mux.HandleFunc("GET /v1/cart", srv.auth(srv.getCart))
-	mux.HandleFunc("DELETE /v1/cart", srv.auth(srv.clearCart))
-	mux.HandleFunc("PUT /v1/cart/items/{id}", srv.auth(srv.setCartItem))
-	mux.HandleFunc("DELETE /v1/cart/items/{id}", srv.auth(srv.removeCartItem))
+	mux.HandleFunc("GET /v1/cart", srv.auth(srv.getCart, store.RoleCustomer))
+	mux.HandleFunc("DELETE /v1/cart", srv.auth(srv.clearCart, store.RoleCustomer))
+	mux.HandleFunc("PUT /v1/cart/items/{id}", srv.auth(srv.setCartItem, store.RoleCustomer))
+	mux.HandleFunc("DELETE /v1/cart/items/{id}", srv.auth(srv.removeCartItem, store.RoleCustomer))
 
-	mux.HandleFunc("POST /v1/orders", srv.auth(srv.checkout))
+	mux.HandleFunc("POST /v1/orders", srv.auth(srv.checkout, store.RoleCustomer))
 	mux.HandleFunc("GET /v1/orders", srv.auth(srv.listOrders))
 	mux.HandleFunc("GET /v1/orders/{id}", srv.auth(srv.getOrder))
-	mux.HandleFunc("POST /v1/orders/{id}/status", srv.auth(srv.updateOrderStatus))
+	mux.HandleFunc("PATCH /v1/orders/{id}/status", srv.auth(srv.updateOrderStatus))
 
 	mux.HandleFunc("GET /v1/deliveries/available", srv.auth(srv.availableDeliveries, store.RoleDriver, store.RoleAdmin))
 	mux.HandleFunc("POST /v1/deliveries/{id}/claim", srv.auth(srv.claimDelivery, store.RoleDriver))
@@ -64,13 +65,14 @@ func New(s *store.Store, jwtSecret string, log *slog.Logger) http.Handler {
 // httpError is an error whose message may be shown to the client.
 type httpError struct {
 	status  int
-	message string
+	code    string // stable, for programs
+	message string // for people
 }
 
 func (e httpError) Error() string { return e.message }
 
 func badRequest(format string, args ...any) error {
-	return httpError{http.StatusBadRequest, fmt.Sprintf(format, args...)}
+	return httpError{http.StatusBadRequest, "invalid_request", fmt.Sprintf(format, args...)}
 }
 
 // handler returns the status and body to send, or an error.
@@ -112,22 +114,23 @@ func (s *Server) auth(h userHandler, roles ...string) http.HandlerFunc {
 }
 
 func (s *Server) errorResponse(r *http.Request, err error) (int, any) {
-	status, message := http.StatusInternalServerError, "something went wrong"
-	var he httpError
+	he := httpError{http.StatusInternalServerError, "internal", "something went wrong"}
 	var conflict store.ConflictError
 	switch {
 	case errors.As(err, &he):
-		status, message = he.status, he.message
+		// he now holds the error
 	case errors.As(err, &conflict):
-		status, message = http.StatusConflict, conflict.Error()
+		he = httpError{http.StatusConflict, "conflict", conflict.Error()}
 	case errors.Is(err, store.ErrNotFound):
-		status, message = http.StatusNotFound, "not found"
+		he = httpError{http.StatusNotFound, "not_found", "not found"}
 	case errors.Is(err, store.ErrForbidden):
-		status, message = http.StatusForbidden, err.Error()
+		he = httpError{http.StatusForbidden, "forbidden", err.Error()}
+	case errors.Is(err, store.ErrKeyReused):
+		he = httpError{http.StatusUnprocessableEntity, "idempotency_key_reused", err.Error()}
 	default:
 		s.log.Error("request failed", "method", r.Method, "path", r.URL.Path, "err", err)
 	}
-	return status, map[string]string{"error": message}
+	return he.status, map[string]any{"error": map[string]string{"code": he.code, "message": he.message}}
 }
 
 type statusRecorder struct {
@@ -149,7 +152,7 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 		defer func() {
 			if p := recover(); p != nil {
 				s.log.Error("panic", "value", p, "path", r.URL.Path)
-				http.Error(rec, `{"error":"something went wrong"}`, http.StatusInternalServerError)
+				http.Error(rec, `{"error":{"code":"internal","message":"something went wrong"}}`, http.StatusInternalServerError)
 			}
 			s.log.Info("request", "method", r.Method, "path", r.URL.Path, "status", rec.status, "took", time.Since(start))
 		}()
@@ -159,7 +162,7 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 
 func (s *Server) health(r *http.Request) (int, any, error) {
 	if err := s.store.Ping(r.Context()); err != nil {
-		return 0, nil, httpError{http.StatusServiceUnavailable, "database unavailable"}
+		return 0, nil, httpError{http.StatusServiceUnavailable, "unavailable", "database unavailable"}
 	}
 	return http.StatusOK, map[string]string{"status": "ok"}, nil
 }
@@ -171,7 +174,7 @@ func decode[T any](r *http.Request) (T, error) {
 	if err := d.Decode(&v); err != nil {
 		var tooBig *http.MaxBytesError
 		if errors.As(err, &tooBig) {
-			return v, httpError{http.StatusRequestEntityTooLarge, "request body is too large"}
+			return v, httpError{http.StatusRequestEntityTooLarge, "too_large", "request body is too large"}
 		}
 		return v, badRequest("invalid JSON body: %s", strings.TrimPrefix(err.Error(), "json: "))
 	}
@@ -215,7 +218,7 @@ func text(field string, v *string, minLen, maxLen int) error {
 	if n := len([]rune(*v)); n < minLen || n > maxLen {
 		return badRequest("%s must be %d to %d characters", field, minLen, maxLen)
 	}
-	if strings.ContainsRune(*v, 0) { // PostgreSQL text cannot hold NUL
+	if !utf8.ValidString(*v) || strings.ContainsRune(*v, 0) { // PostgreSQL text can hold neither
 		return badRequest("%s contains an invalid character", field)
 	}
 	return nil
