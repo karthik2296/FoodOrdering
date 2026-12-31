@@ -1,0 +1,658 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Food ordering agent tools",
+    "version": "1.0.0",
+    "description": "Tools for an AI agent that takes food orders. To place an order: find the restaurant, read its menu, create a quote, read the dishes and total back to the customer, and place the order only after they say yes. Payment is on delivery."
+  },
+  "servers": [
+    {
+      "url": "https://YOUR-CLOUD-RUN-URL"
+    }
+  ],
+  "paths": {
+    "/v1/restaurants": {
+      "get": {
+        "operationId": "searchRestaurants",
+        "summary": "Find restaurants by name, dish or cuisine",
+        "security": [],
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Part of a restaurant or dish name, such as dosa.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cuisine",
+            "in": "query",
+            "description": "Exact cuisine, such as Indian.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "open",
+            "in": "query",
+            "description": "true returns only restaurants that are open now.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Matching restaurants",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Restaurant"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid search",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/restaurants/{id}/menu": {
+      "get": {
+        "operationId": "getMenu",
+        "summary": "Get a restaurant's dishes, prices and dish ids",
+        "security": [],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "The restaurant's id from searchRestaurants.",
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The menu",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/MenuItem"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such restaurant",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/faqs/ask": {
+      "post": {
+        "operationId": "askFaq",
+        "summary": "Answer a general question, such as how to pay or cancel",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "question": {
+                    "type": "string",
+                    "description": "The question in the customer's own words."
+                  }
+                },
+                "required": [
+                  "question"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The closest saved answer. answer is null when nothing fits.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "answer": {
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/Faq"
+                        }
+                      ],
+                      "nullable": true
+                    },
+                    "suggestions": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Faq"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid question",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/agent/quotes": {
+      "post": {
+        "operationId": "quoteOrder",
+        "summary": "Price a list of dishes. Places no order",
+        "description": "Call this before placeOrder, and again whenever the customer changes the dishes. Then read the dishes and total_cents back to the customer.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "restaurant_id": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "items": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "menu_item_id": {
+                          "type": "integer",
+                          "format": "int64",
+                          "description": "The dish's id from getMenu. Never guess it."
+                        },
+                        "quantity": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 99
+                        }
+                      },
+                      "required": [
+                        "menu_item_id",
+                        "quantity"
+                      ]
+                    },
+                    "minItems": 1,
+                    "maxItems": 50,
+                    "description": "List each dish once."
+                  }
+                },
+                "required": [
+                  "restaurant_id",
+                  "items"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The price, valid for one hour",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Quote"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Wrong agent key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Not possible right now. The message says why, and is safe to tell the customer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/agent/orders": {
+      "post": {
+        "operationId": "placeOrder",
+        "summary": "Place the order that was quoted",
+        "description": "Only call this after the customer has agreed to the quoted dishes and total. If the call fails or times out, repeat it with exactly the same values: a quote never becomes more than one order.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "quote_id": {
+                    "type": "string",
+                    "description": "From quoteOrder."
+                  },
+                  "customer_name": {
+                    "type": "string"
+                  },
+                  "phone": {
+                    "type": "string",
+                    "description": "The customer's phone number. They need it later to check the order."
+                  },
+                  "delivery_address": {
+                    "type": "string",
+                    "description": "Full delivery address as the customer gave it."
+                  },
+                  "notes": {
+                    "type": "string",
+                    "description": "Optional requests for the restaurant or driver."
+                  }
+                },
+                "required": [
+                  "quote_id",
+                  "customer_name",
+                  "phone",
+                  "delivery_address"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The order is placed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Order"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Wrong agent key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Not possible right now. The message says why, and is safe to tell the customer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "This quote was already ordered. This is that same order",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Order"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/agent/orders/lookup": {
+      "post": {
+        "operationId": "lookupOrder",
+        "summary": "Check the status of an order placed by the agent",
+        "description": "Ask the customer for both values. Never guess an order id or fill in the phone number for them.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "order_id": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "phone": {
+                    "type": "string",
+                    "description": "The phone number given when ordering."
+                  }
+                },
+                "required": [
+                  "order_id",
+                  "phone"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The order",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Order"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Wrong agent key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No order with that id and phone number",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "security": [
+    {
+      "agentKey": []
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "agentKey": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-API-Key",
+        "description": "The value of AGENT_API_KEY."
+      }
+    },
+    "schemas": {
+      "Restaurant": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "name": {
+            "type": "string"
+          },
+          "cuisine": {
+            "type": "string"
+          },
+          "address": {
+            "type": "string"
+          },
+          "delivery_fee_cents": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Delivery fee. In cents: 1099 is 10.99."
+          },
+          "min_order_cents": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Smallest order before tax and delivery. In cents: 1099 is 10.99."
+          },
+          "is_open": {
+            "type": "boolean"
+          }
+        }
+      },
+      "MenuItem": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "category": {
+            "type": "string"
+          },
+          "price_cents": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Price of one. In cents: 1099 is 10.99."
+          },
+          "is_available": {
+            "type": "boolean"
+          }
+        }
+      },
+      "Faq": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "question": {
+            "type": "string"
+          },
+          "answer": {
+            "type": "string"
+          }
+        }
+      },
+      "Item": {
+        "type": "object",
+        "properties": {
+          "menu_item_id": {
+            "type": "integer",
+            "format": "int64",
+            "nullable": true
+          },
+          "name": {
+            "type": "string"
+          },
+          "price_cents": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Price of one. In cents: 1099 is 10.99."
+          },
+          "quantity": {
+            "type": "integer"
+          }
+        }
+      },
+      "Quote": {
+        "type": "object",
+        "properties": {
+          "quote_id": {
+            "type": "string"
+          },
+          "restaurant_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "restaurant_name": {
+            "type": "string"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Item"
+            }
+          },
+          "subtotal_cents": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Food. In cents: 1099 is 10.99."
+          },
+          "delivery_fee_cents": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Delivery fee. In cents: 1099 is 10.99."
+          },
+          "tax_cents": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Tax. In cents: 1099 is 10.99."
+          },
+          "total_cents": {
+            "type": "integer",
+            "format": "int64",
+            "description": "What the customer pays on delivery. In cents: 1099 is 10.99."
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "Order": {
+        "type": "object",
+        "properties": {
+          "order_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "placed",
+              "accepted",
+              "preparing",
+              "ready",
+              "out_for_delivery",
+              "delivered",
+              "rejected",
+              "cancelled"
+            ]
+          },
+          "restaurant_name": {
+            "type": "string"
+          },
+          "customer_name": {
+            "type": "string"
+          },
+          "delivery_address": {
+            "type": "string"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Item"
+            }
+          },
+          "total_cents": {
+            "type": "integer",
+            "format": "int64",
+            "description": "What the customer pays on delivery. In cents: 1099 is 10.99."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "Error": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

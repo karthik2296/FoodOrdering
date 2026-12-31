@@ -21,13 +21,20 @@ import (
 type Server struct {
 	store *store.Store
 	log   *slog.Logger
+	opts  Options
 }
 
-func New(s *store.Store, log *slog.Logger) http.Handler {
-	srv := &Server{store: s, log: log}
+type Options struct {
+	AgentKey    string // X-API-Key for /v1/agent; empty turns those endpoints off
+	BehindProxy bool   // trust the last X-Forwarded-For entry and assume HTTPS
+}
+
+func New(s *store.Store, log *slog.Logger, opts Options) http.Handler {
+	srv := &Server{store: s, log: log, opts: opts}
 	mux := http.NewServeMux()
 
-	mux.HandleFunc("GET /healthz", srv.wrap(srv.health))
+	mux.HandleFunc("GET /health", srv.wrap(srv.health))
+	mux.HandleFunc("GET /healthz", srv.wrap(srv.health)) // Cloud Run reserves some paths ending in z
 
 	mux.HandleFunc("POST /v1/auth/register", srv.wrap(srv.register))
 	mux.HandleFunc("POST /v1/auth/login", srv.wrap(srv.login))
@@ -56,8 +63,21 @@ func New(s *store.Store, log *slog.Logger) http.Handler {
 	mux.HandleFunc("GET /v1/deliveries/available", srv.auth(srv.availableDeliveries, store.RoleDriver, store.RoleAdmin))
 	mux.HandleFunc("POST /v1/deliveries/{id}/claim", srv.auth(srv.claimDelivery, store.RoleDriver))
 
+	mux.HandleFunc("GET /v1/faqs", srv.wrap(srv.listFAQs))
+	mux.HandleFunc("POST /v1/faqs/ask", srv.wrap(srv.askFAQ))
+	mux.HandleFunc("POST /v1/faqs", srv.auth(srv.createFAQ, store.RoleAdmin))
+	mux.HandleFunc("PATCH /v1/faqs/{id}", srv.auth(srv.updateFAQ, store.RoleAdmin))
+	mux.HandleFunc("DELETE /v1/faqs/{id}", srv.auth(srv.deleteFAQ, store.RoleAdmin))
+
 	mux.HandleFunc("GET /v1/admin/users", srv.auth(srv.listUsers, store.RoleAdmin))
 	mux.HandleFunc("PATCH /v1/admin/users/{id}", srv.auth(srv.setUserRole, store.RoleAdmin))
+
+	if opts.AgentKey != "" {
+		mux.HandleFunc("GET /v1/agent/openapi.json", srv.wrap(srv.agentOpenAPI))
+		mux.HandleFunc("POST /v1/agent/quotes", srv.agent(srv.agentQuote))
+		mux.HandleFunc("POST /v1/agent/orders", srv.agent(srv.agentPlaceOrder))
+		mux.HandleFunc("POST /v1/agent/orders/lookup", srv.agent(srv.agentLookupOrder))
+	}
 
 	return srv.middleware(mux)
 }

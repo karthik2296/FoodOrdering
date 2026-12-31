@@ -82,7 +82,7 @@ func start(t *testing.T, url, schema string) *app {
 		t.Fatal(err)
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	return &app{t, api.New(st, log), st, db}
+	return &app{t, api.New(st, log, api.Options{AgentKey: agentKey, BehindProxy: true}), st, db}
 }
 
 func (a *app) exec(sql string, args ...any) {
@@ -105,7 +105,9 @@ func (a *app) sendKey(key, token, method, path string, body any) (int, []byte) {
 		_ = json.NewEncoder(&buf).Encode(body)
 	}
 	r := httptest.NewRequest(method, path, &buf)
-	if token != "" {
+	if token == agentKey {
+		r.Header.Set("X-API-Key", token)
+	} else if token != "" {
 		r.Header.Set("Authorization", "Bearer "+token)
 	}
 	if key != "" {
@@ -463,7 +465,97 @@ func TestSeedTwice(t *testing.T) {
 	}
 	a.equal("restaurants", len(a.list("", "/v1/restaurants")), 2)
 	a.equal("menu", len(a.list("", "/v1/restaurants/1/menu")), 3)
+	a.equal("faqs", len(a.list("", "/v1/faqs")), 7)
 	a.call(401, "", "POST", "/v1/auth/login", obj{"email": "sample-owner@example.com", "password": ""})
+}
+
+func TestAskFAQ(t *testing.T) {
+	a := newApp(t)
+	ask := func(q string) obj {
+		t.Helper()
+		return a.call(200, "", "POST", "/v1/faqs/ask", obj{"question": q})
+	}
+	a.equal("no FAQs saved", ask("Where is my order?"), obj{"answer": nil, "suggestions": []any{}})
+	if err := a.st.Seed(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	const (
+		where    = "Where is my order?"
+		cancel   = "How do I cancel my order?"
+		pay      = "How can I pay?"
+		fee      = "Is there a delivery fee or a minimum order?"
+		several  = "Can I order from more than one restaurant?"
+		change   = "Can I change my order after placing it?"
+		checkout = "Why can't I check out?"
+	)
+	for q, want := range map[string]string{
+		"where is my order":                      where,
+		"WHERE'S MY ORDER???":                    where,
+		"My food is late":                        where,
+		"how long until my food arrives":         where,
+		"has my order arrived yet?":              where,
+		"i want to cancel":                       cancel,
+		"Cancelling an order I made by mistake":  cancel,
+		"how do I pay for my order":              pay,
+		"Do you take cards?":                     pay,
+		"how much is the delivery fee":           fee,
+		"can i order from two restaurants":       several,
+		"I need to change the address":           change,
+		"checkout is not working, I get errors":  checkout,
+		"do you sell pizza":                      "",
+		"Can I order a birthday cake for Friday": "",
+		"what is the weather":                    "",
+		"?":                                      "",
+		"' | & ! :* <-> (":                       "",
+	} {
+		got := ""
+		if f, ok := ask(q)["answer"].(obj); ok {
+			got = f["question"].(string)
+		}
+		if got != want {
+			t.Errorf("%q: got %q, want %q", q, got, want)
+		}
+	}
+	// A weak match is offered as a suggestion, not as the answer.
+	if n := len(ask("Can I order a birthday cake for Friday")["suggestions"].([]any)); n == 0 {
+		t.Error("want suggestions for a weak match")
+	}
+
+	for _, body := range []any{obj{}, obj{"question": " "}, obj{"question": "a\x00b"}, obj{"question": strings.Repeat("a", 501)}, "nope"} {
+		a.call(400, "", "POST", "/v1/faqs/ask", body)
+	}
+}
+
+func TestManageFAQs(t *testing.T) {
+	a := newApp(t)
+	admin := a.user("admin", "admin")
+	in := obj{"question": "Do you cater?", "answer": "Yes."}
+
+	a.call(401, "", "POST", "/v1/faqs", in)
+	for _, role := range []string{"customer", "owner", "driver"} {
+		u := a.user(role, role)
+		a.call(403, u, "POST", "/v1/faqs", in)
+		a.call(403, u, "PATCH", "/v1/faqs/1", in)
+		a.call(403, u, "DELETE", "/v1/faqs/1", nil)
+	}
+	a.call(400, admin, "POST", "/v1/faqs", obj{"question": "No answer?"})
+	a.call(400, admin, "POST", "/v1/faqs", obj{"question": "", "answer": "Yes."})
+
+	path := fmt.Sprint("/v1/faqs/", a.call(201, admin, "POST", "/v1/faqs", in)["id"])
+	ask := func() any {
+		return a.call(200, "", "POST", "/v1/faqs/ask", obj{"question": "wedding"})["answer"]
+	}
+	a.equal("before the keyword", ask(), nil)
+	got := a.call(200, admin, "PATCH", path, obj{"keywords": "weddings parties"})
+	a.equal("kept answer", got["answer"], "Yes.")
+	a.equal("after the keyword", ask(), got)
+	a.equal("list", a.list("", "/v1/faqs"), []obj{got})
+
+	a.call(204, admin, "DELETE", path, nil)
+	a.call(404, admin, "DELETE", path, nil)
+	a.call(404, admin, "PATCH", path, in)
+	a.equal("after delete", len(a.list("", "/v1/faqs")), 0)
 }
 
 func TestAccounts(t *testing.T) {
