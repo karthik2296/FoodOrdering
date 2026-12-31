@@ -70,7 +70,7 @@ func (s *Store) Migrate(ctx context.Context) error {
 	})
 }
 
-// Seed adds sample restaurants. Running it again adds nothing.
+// Seed adds sample restaurants and FAQs. Running it again adds nothing.
 func (s *Store) Seed(ctx context.Context) error {
 	_, err := s.db.Exec(ctx, seedSQL)
 	return err
