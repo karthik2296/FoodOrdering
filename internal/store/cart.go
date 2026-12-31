@@ -56,13 +56,17 @@ func loadCart(ctx context.Context, tx pgx.Tx, userID int64) (Cart, Restaurant, e
 	if err != nil {
 		return Cart{}, r, err
 	}
+	return price(items, r), r, nil
+}
+
+func price(items []CartItem, r Restaurant) Cart {
 	c := Cart{RestaurantID: &r.ID, Items: items, DeliveryFeeCents: r.DeliveryFeeCents}
 	for _, it := range items {
 		c.SubtotalCents += it.PriceCents * int64(it.Quantity)
 	}
 	c.TaxCents = tax(c.SubtotalCents, r.TaxRateBPS)
 	c.TotalCents = c.SubtotalCents + c.DeliveryFeeCents + c.TaxCents
-	return c, r, nil
+	return c
 }
 
 // tax applies to the food, not the delivery fee, and rounds half a cent up.

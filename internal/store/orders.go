@@ -51,6 +51,7 @@ var (
 type Order struct {
 	ID               int64     `json:"id"`
 	CustomerID       int64     `json:"customer_id"`
+	CustomerName     string    `json:"customer_name"`
 	RestaurantID     int64     `json:"restaurant_id"`
 	RestaurantName   string    `json:"restaurant_name"`
 	PickupAddress    string    `json:"pickup_address"`
@@ -86,7 +87,7 @@ type OrderDetail struct {
 	History []OrderEvent `json:"history"`
 }
 
-const orderSelect = `SELECT o.id, o.customer_id, o.restaurant_id, r.name AS restaurant_name,
+const orderSelect = `SELECT o.id, o.customer_id, o.customer_name, o.restaurant_id, r.name AS restaurant_name,
 	r.address AS pickup_address, r.owner_id, o.driver_id, o.status, o.delivery_address, o.phone, o.notes,
 	o.subtotal_cents, o.delivery_fee_cents, o.tax_cents, o.total_cents, o.created_at, o.updated_at
 	FROM orders o JOIN restaurants r ON r.id = o.restaurant_id `
@@ -149,45 +150,62 @@ func (s *Store) Checkout(ctx context.Context, u User, in CheckoutInput) (OrderDe
 		if len(c.Items) == 0 {
 			return ConflictError("your cart is empty")
 		}
-		if !r.IsOpen {
-			return ConflictError("the restaurant is closed")
-		}
-		for _, it := range c.Items {
-			if !it.IsAvailable {
-				return ConflictError(fmt.Sprintf("%q is no longer available; remove it from your cart", it.Name))
-			}
-		}
-		if c.SubtotalCents < r.MinOrderCents {
-			return ConflictError(fmt.Sprintf("the minimum order is %d cents before delivery", r.MinOrderCents))
+		if err := orderable(c, r); err != nil {
+			return err
 		}
 		if in.ExpectedTotalCents != nil && *in.ExpectedTotalCents != c.TotalCents {
 			return ConflictError(fmt.Sprintf("the total is now %d cents; check your cart and try again", c.TotalCents))
 		}
-		err = tx.QueryRow(ctx, `INSERT INTO orders (customer_id, restaurant_id, delivery_address, phone, notes,
-			subtotal_cents, delivery_fee_cents, tax_cents, total_cents, idempotency_key, request_hash)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NULLIF($10, ''), $11) RETURNING id`,
-			u.ID, r.ID, in.DeliveryAddress, in.Phone, in.Notes, c.SubtotalCents, c.DeliveryFeeCents, c.TaxCents, c.TotalCents,
-			in.IdempotencyKey, hash[:]).Scan(&id)
-		if err != nil {
-			return err
-		}
-		if _, err = tx.Exec(ctx, `INSERT INTO order_items (order_id, menu_item_id, name, price_cents, quantity)
-			SELECT $1, m.id, m.name, m.price_cents, c.quantity
-			FROM cart_items c JOIN menu_items m ON m.id = c.menu_item_id WHERE c.user_id = $2 ORDER BY m.id`,
-			id, u.ID); err != nil {
+		if id, err = insertOrder(ctx, tx, u.ID, u.Name, c, in, hash[:]); err != nil {
 			return err
 		}
 		if _, err = tx.Exec(ctx, `DELETE FROM cart_items WHERE user_id = $1`, u.ID); err != nil {
 			return err
 		}
 		created = true
-		return addEvent(ctx, tx, id, StatusPlaced, u.ID)
+		return nil
 	})
 	if err != nil {
 		return OrderDetail{}, false, err
 	}
 	o, err := s.Order(ctx, u, id)
 	return o, created, err
+}
+
+// orderable reports why these dishes cannot be ordered right now, if they can't.
+func orderable(c Cart, r Restaurant) error {
+	if !r.IsOpen {
+		return ConflictError("the restaurant is closed")
+	}
+	for _, it := range c.Items {
+		if !it.IsAvailable {
+			return ConflictError(fmt.Sprintf("%q is no longer available; remove it from the order", it.Name))
+		}
+	}
+	if c.SubtotalCents < r.MinOrderCents {
+		return ConflictError(fmt.Sprintf("the minimum order is %d cents before delivery", r.MinOrderCents))
+	}
+	return nil
+}
+
+// insertOrder saves a priced cart as a placed order and returns its id.
+func insertOrder(ctx context.Context, tx pgx.Tx, customerID int64, name string, c Cart, in CheckoutInput, hash []byte) (int64, error) {
+	var id int64
+	err := tx.QueryRow(ctx, `INSERT INTO orders (customer_id, customer_name, restaurant_id, delivery_address, phone, notes,
+		subtotal_cents, delivery_fee_cents, tax_cents, total_cents, idempotency_key, request_hash)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULLIF($11, ''), $12) RETURNING id`,
+		customerID, name, c.RestaurantID, in.DeliveryAddress, in.Phone, in.Notes, c.SubtotalCents, c.DeliveryFeeCents,
+		c.TaxCents, c.TotalCents, in.IdempotencyKey, hash).Scan(&id)
+	if err != nil {
+		return 0, err
+	}
+	for _, it := range c.Items {
+		if _, err := tx.Exec(ctx, `INSERT INTO order_items (order_id, menu_item_id, name, price_cents, quantity)
+			VALUES ($1, $2, $3, $4, $5)`, id, it.MenuItemID, it.Name, it.PriceCents, it.Quantity); err != nil {
+			return 0, err
+		}
+	}
+	return id, addEvent(ctx, tx, id, StatusPlaced, customerID)
 }
 
 func addEvent(ctx context.Context, tx pgx.Tx, orderID int64, status string, actorID int64) error {

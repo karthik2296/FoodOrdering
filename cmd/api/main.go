@@ -25,8 +25,30 @@ import (
 	"github.com/karthik2296/FoodOrdering/internal/store"
 )
 
+// Cloud Run sets K_SERVICE in every service.
+var onCloudRun = os.Getenv("K_SERVICE") != ""
+
+// cloudLogging renames slog's fields to the ones Google Cloud Logging reads.
+func cloudLogging(groups []string, a slog.Attr) slog.Attr {
+	if len(groups) == 0 {
+		switch a.Key {
+		case slog.LevelKey:
+			a.Key = "severity"
+			if a.Value.Any() == slog.LevelWarn {
+				a.Value = slog.StringValue("WARNING")
+			}
+		case slog.MessageKey:
+			a.Key = "message"
+		}
+	}
+	return a
+}
+
 func main() {
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	if onCloudRun {
+		log = slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{ReplaceAttr: cloudLogging}))
+	}
 	if err := run(log); err != nil {
 		log.Error("stopped", "err", err)
 		os.Exit(1)
@@ -67,9 +89,14 @@ func run(log *slog.Logger) error {
 		}
 	}
 
+	agentKey := os.Getenv("AGENT_API_KEY")
+	if agentKey != "" && len(agentKey) < 32 {
+		return errors.New("AGENT_API_KEY must be at least 32 characters; openssl rand -hex 32 makes one")
+	}
+
 	srv := &http.Server{
 		Addr:              ":" + cmp.Or(os.Getenv("PORT"), "8080"),
-		Handler:           api.New(st, log),
+		Handler:           api.New(st, log, api.Options{AgentKey: agentKey, BehindProxy: onCloudRun}),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      15 * time.Second,
